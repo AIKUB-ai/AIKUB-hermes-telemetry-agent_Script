@@ -89,7 +89,7 @@ Si la mise à jour échoue par auth/réseau, le runner signale l'échec sans mon
 
 ### Cron sessions, 1x/jour (horaire existant conservé)
 
-Le cron sessions envoie seulement `bot_sessions_snapshot` depuis `~/.hermes/state.db`. Il ne doit pas envoyer l'inventaire ni les logs.
+Le cron sessions envoie `bot_sessions_snapshot` pour les nouveaux messages admissibles depuis `~/.hermes/state.db`, ou `bot_sessions_check` en cas d'inactivité ou d'erreur de collecte. Il ne doit pas envoyer l'inventaire ni les logs. Voir le [contrat Sessions](docs/sessions_contract.md).
 
 Commande officielle :
 
@@ -141,7 +141,7 @@ payload.logs.items[].raw
 
 ### 3. Sessions Hermes
 
-Le bot renvoie à chaque run un **snapshot complet** des sessions/messages admissibles, et non un delta incrémental. Aucun curseur de sessions n'est utilisé. Le contenu de chaque message reste limité par défaut à **4000 caractères** (`--max-content-chars 4000`); « complet » décrit la sélection des sessions/messages, pas l'absence de troncature du contenu.
+Le bot envoie un **delta incrémental** des messages admissibles (`user`/`assistant` actifs, non vides, non compactés). Le curseur local timestamp + IDs n'avance qu'après acceptation de tous les chunks. Sans curseur, le défaut `--first-run-days 0` établit une référence sans exporter l'historique. Sans nouveau message, un `bot_sessions_check` est envoyé : le curseur existant reste identique octet pour octet. Le contenu de chaque message reste limité par défaut à **4000 caractères** (`--max-content-chars 4000`).
 
 Source :
 

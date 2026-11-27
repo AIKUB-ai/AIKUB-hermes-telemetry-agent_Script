@@ -56,25 +56,52 @@ Le script envoie :
 
 Cette recette correspond au visuel ERP validé : afficher seulement les sessions/messages qui ont une valeur.
 
-Chaque run renvoie un **snapshot complet** de cette sélection, sans fenêtre incrémentale ni curseur de sessions. Le contenu reste limité par défaut à **4000 caractères par message** (`--max-content-chars 4000`), avec `contentTruncated` pour signaler la troncature. « Complet » ne signifie donc pas que le contenu des messages est illimité.
+Chaque run envoie un **delta incrémental** des messages admissibles `user`/`assistant`, avec un curseur local timestamp + IDs. Le curseur n'avance qu'après acceptation de tous les chunks (import ERP legacy confirmé, ou garde durable `PENDING`/`DELIVERED`; `WAITING_CHUNKS` seulement pour un chunk non final). Une acceptation durable n'est pas une preuve d'import ERP. Sans curseur, `--first-run-days 0` établit une référence sans reprise historique; une fenêtre initiale positive est explicite. Le contenu reste limité par défaut à **4000 caractères par message**, avec `contentTruncated`.
+
+## Vérification sans nouveaux messages et erreurs
+
+Le collecteur distribué par ce dépôt Git conserve son runner, ses timeouts et sa logique de fiabilité propres. Ne pas remplacer le runner par celui du dépôt du service pour synchroniser le contrat.
+
+- Collecte réussie sans message : POST `bot_sessions_check`, sévérité `INFO`.
+- Erreur locale DB/curseur : tentative de POST `bot_sessions_check`, sévérité `ERROR`, puis code de sortie 1 même si le signal est accepté.
+- Ces signaux ne contiennent ni sessions ni messages et ne remplacent pas un snapshot.
+- Un curseur existant est conservé **octet pour octet** pour les checks idle/error. Le premier idle initialise seulement la référence sans historique, après ACK accepté.
+- ACK absent/négatif ou échec réseau du check idle : code de sortie 1 (`CHECK_DELIVERY_FAILED`), sans initialisation/avancement du curseur.
+- `--dry-run` n'envoie rien et ne modifie aucun curseur; une erreur de collecte retourne 1.
+- L'identité optionnelle `botId`, la source et l'authentification restent inchangées.
+
+Payload du check idle :
+
+```json
+{
+  "eventType": "bot_sessions_check",
+  "severity": "INFO",
+  "source": "hermes",
+  "occurredAt": "<utc>",
+  "traceId": "sessions-check-<utc>",
+  "payload": {"version": 1, "checkedAt": "<utc>", "outcome": "no_new_messages"}
+}
+```
+
+Pour une erreur : `outcome: collection_error`, `errorCode: SESSION_COLLECTION_FAILED`. Aucun détail d'exception, chemin local ou contenu du curseur n'est transmis. L'ERP doit conserver la date du dernier vrai batch séparément de ce check; un idle ne doit pas effacer un échec de livraison en attente.
 
 ## Chunking
 
-Le snapshot complet peut être trop gros pour un seul POST. Le script envoie donc plusieurs chunks :
+Le delta peut être trop gros pour un seul POST. Le script envoie donc plusieurs chunks :
 
 ```text
 payload.sessions.batchId = même valeur pour tous les chunks
 payload.sessions.chunkIndex = 1..N
 payload.sessions.chunkCount = N
 payload.sessions.messages = messages du chunk
-payload.sessions.items = liste des sessions visibles
+payload.sessions.items = liste des sessions visibles dans le premier chunk seulement
 ```
 
 Côté ERP, il faut regrouper tous les events `bot_sessions_snapshot` qui ont le même `payload.sessions.batchId`, puis merger les messages.
 
 Ne pas prendre seulement le dernier chunk.
 
-Chaque chunk fait l'objet d'un POST séparé. La règle « un seul événement d'inventaire » du run light ne limite pas ces POST sessions. Le script seul utilise 100 messages par chunk par défaut; le runner utilise `--chunk-size 50`, sans modifier la sélection complète ni la limite de contenu.
+Chaque chunk fait l'objet d'un POST séparé. La règle « un seul événement d'inventaire » du run light ne limite pas ces POST sessions. Le script seul utilise 100 messages par chunk par défaut; le runner utilise `--chunk-size 50`, sans modifier la sélection incrémentale ni la limite de contenu.
 
 ## Déduplication ERP
 
@@ -94,12 +121,12 @@ Le script peut omettre `botId`; AIKUB_Telemetry doit utiliser le bot associé au
     "identity": {},
     "sessions": {
       "source": "hermes_state_db",
-      "batchId": "hermes-sessions-full-<bot>-<utc>",
+      "batchId": "hermes-sessions-incremental-<bot>-<utc>",
       "chunkIndex": 1,
       "chunkCount": 29,
       "transportChunkingOnly": true,
       "window": {
-        "type": "full_snapshot_active_non_empty_messages"
+        "type": "incremental_active_non_empty_messages"
       },
       "overview": {},
       "sessionsReturned": 23,

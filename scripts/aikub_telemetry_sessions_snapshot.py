@@ -561,7 +561,23 @@ def main() -> int:
     occurred_at = now.isoformat().replace("+00:00", "Z")
     batch_id = f"hermes-sessions-incremental-{batch_bot_label}-{now.strftime('%Y%m%dT%H%M%SZ')}"
 
-    overview, sessions, messages, state_to_save = collect_sessions_and_messages(home, args.max_content_chars, args.first_run_days)
+    try:
+        overview, sessions, messages, state_to_save = collect_sessions_and_messages(home, args.max_content_chars, args.first_run_days)
+    except (Exception, SystemExit):
+        # Local DB/cursor errors are never idle successes and never leak details.
+        if not args.dry_run:
+            check = {"eventType": "bot_sessions_check", "source": source, "severity": "ERROR",
+                     "occurredAt": occurred_at, "traceId": f"sessions-check-{occurred_at}",
+                     "payload": {"version": 1, "checkedAt": occurred_at, "outcome": "collection_error",
+                                 "errorCode": "SESSION_COLLECTION_FAILED"}}
+            if configured_bot_id:
+                check["botId"] = configured_bot_id
+            try:
+                send_payload(check, build_endpoint(require_base_url()), require_token(), bot_id, args.timeout, args.retries)
+            except (Exception, SystemExit):
+                pass
+        print(json.dumps({"ok": False, "errorCode": "SESSION_COLLECTION_FAILED"}))
+        return 1
     message_chunks = chunks(messages, args.chunk_size)
     payloads = [
         build_payload(bot_id, source, batch_id, occurred_at, overview, sessions if idx == 1 else [], chunk, idx, len(message_chunks))
@@ -598,17 +614,28 @@ def main() -> int:
     api_key = require_token()
     results: list[dict[str, Any]] = []
     if not messages:
-        write_state(home, state_to_save)
+        check = {
+            "eventType": "bot_sessions_check", "source": source, "severity": "INFO",
+            "occurredAt": occurred_at, "traceId": f"sessions-check-{occurred_at}",
+            "payload": {"version": 1, "checkedAt": occurred_at, "outcome": "no_new_messages"},
+        }
+        if configured_bot_id:
+            check["botId"] = configured_bot_id
+        result = send_payload(check, endpoint, api_key, bot_id, args.timeout, args.retries)
+        if not result.get("ok"):
+            print(json.dumps({"ok": False, "eventType": "bot_sessions_check", "errorCode": "CHECK_DELIVERY_FAILED"}))
+            return 1
+        # First installation establishes the no-backfill baseline; idle checks
+        # must never rewrite or advance an existing cursor.
+        if not state_path(home).exists():
+            write_state(home, state_to_save)
         print(
             json.dumps(
                 {
                     "ok": True,
-                    "batchId": batch_id,
-                    "eventType": "bot_sessions_snapshot",
-                    "sessions": 0,
-                    "messages": 0,
-                    "chunkCount": 0,
-                    "mode": overview["cursor"]["mode"],
+                    "eventType": "bot_sessions_check",
+                    "checkedAt": occurred_at,
+                    "delivery": "accepted",
                     "result": "no_new_messages",
                 },
                 ensure_ascii=False,

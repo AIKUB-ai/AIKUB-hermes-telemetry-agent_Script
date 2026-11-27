@@ -25,9 +25,10 @@ class IncrementalSessionsTests(unittest.TestCase):
 
     def test_default_migration_baselines_history_and_keeps_future_messages(self):
         self.add(1)
-        with patch.object(sessions, 'send_payload') as send:
+        with patch.object(sessions, 'send_payload', return_value={'ok': True, 'status': 201}) as send:
             self.assertEqual(self.cli(), 0)
-            send.assert_not_called()
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[0]['eventType'], 'bot_sessions_check')
         state = sessions.read_state(self.home)
         self.assertGreater(state['lastMessageTimestamp'], self.now)
         self.add(2, timestamp=state['lastMessageTimestamp'] + 1)
