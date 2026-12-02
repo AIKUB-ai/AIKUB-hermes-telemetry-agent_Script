@@ -497,6 +497,19 @@ def send_payload_once(payload: dict[str, Any], endpoint: str, api_key: str, bot_
         index, count = chunk.get("chunkIndex"), chunk.get("chunkCount")
         nonfinal = type(index) is int and type(count) is int and 1 <= index < count
         delivery = parsed.get("delivery") if isinstance(parsed, dict) else None
+        if isinstance(parsed, dict) and isinstance(delivery, dict) and delivery.get("status") == "STORED":
+            batch = parsed.get("batch")
+            # Idle/error checks have no snapshot manifest; final chunks must be complete.
+            complete = (payload.get("eventType") == "bot_sessions_check" or nonfinal
+                        or (isinstance(batch, dict) and batch.get("status") == "COMPLETE"))
+            accepted = (
+                resp.status in (200, 202)
+                and parsed.get("stored") is True
+                and delivery.get("durable") is True
+                and delivery.get("destination") == "telemetry"
+                and complete
+            )
+            return {"ok": accepted, "status": resp.status, "bytes": len(body), "response": parsed}
         if resp.status == 202 or (resp.status == 200 and isinstance(delivery, dict) and delivery.get("status") == "DELIVERED"):
             # A durable queue owns retries; this does not claim ERP import.
             accepted = (

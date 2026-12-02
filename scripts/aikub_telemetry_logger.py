@@ -741,8 +741,16 @@ def post_event(endpoint: str, api_key: str, bot_id: str, payload: dict[str, Any]
                 parsed = {"raw": response_body[:500]}
             relay = parsed.get("erpImport") if isinstance(parsed, dict) else None
             delivery = parsed.get("delivery") if isinstance(parsed, dict) else None
-            # HTTP 202 acknowledges durable collector custody, never ERP import.
-            if response.status == 202 or (response.status == 200 and isinstance(delivery, dict) and delivery.get("status") == "DELIVERED"):
+            # Source storage transfers custody without claiming ERP import.
+            if isinstance(parsed, dict) and isinstance(delivery, dict) and delivery.get("status") == "STORED":
+                relay_ok = (
+                    response.status in (200, 202)
+                    and parsed.get("stored") is True
+                    and delivery.get("durable") is True
+                    and delivery.get("destination") == "telemetry"
+                )
+            # Preserve queue ACKs during the staged source-only rollout.
+            elif response.status == 202 or (response.status == 200 and isinstance(delivery, dict) and delivery.get("status") == "DELIVERED"):
                 relay_ok = (
                     isinstance(parsed, dict)
                     and parsed.get("stored") is True
